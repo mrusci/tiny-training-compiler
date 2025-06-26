@@ -17,12 +17,7 @@ import tvm
 from tvm import relay
 from tvm.relay import ExprFunctor, ExprMutator, ExprVisitor, Call
 
-from .diff_ops import (
-    GRAD_OP_MAP,
-    sparse_depth_wise_mcunetconv2d_grad,
-    sparse_in_channel_mcunetconv2d_grad,
-    sparse_mcunetconv2d_grad_tmp_fix,
-)
+from .training_graph import TRAINING_LAYER_MAP
 
 
 def bias_only(v):
@@ -84,6 +79,8 @@ class AutoDiff(ExprVisitor):
         super().__init__()
         self.names = set()
         self.grads = dict()
+        self.forward = dict()
+        self.input_vars = dict()
         self.var_grads = dict()
         self.last_call = None
         self.debug = debug
@@ -95,32 +92,20 @@ class AutoDiff(ExprVisitor):
 
     def compute_grad(self, expr):
         self.vars = relay.analysis.all_vars(expr)
-        self.names = set()
+        self.names = []
         self.grads = dict()
         self.var_grads = dict()
         self.last_call = None
+        # new vars
+        self.forward = []
+        self.forward_names = []
+        self.input_vars = []
+        self.call_idx = -1
         self.visit(expr)
 
     def visit_tuple(self, tup):
-        try:
-            tuple_gradients = self.grads[hex(tup.handle.value)][0]
-        except KeyError:
-            if len(self.grads.keys()) != 0:
-                raise
-            gs = []
-            for idx, field in enumerate(tup.fields):
-                # dtype = check_call_dtype(field)
-                # shape = check_call_shape(field)
-                gs.append(relay.ones_like(field))
-            tuple_gradients = relay.Tuple(gs)
-            self.grads[hex(tup.handle.value)] = tuple_gradients
-
-        for idx, field in enumerate(tup.fields):
-            grad = relay.TupleGetItem(tuple_gradients, idx)
-            self.grads[hex(field.handle.value)] = (grad, "TupleVisit")
-            if isinstance(field, relay.expr.Var):
-                self.var_grads[field.name_hint] = (grad, "TupleVisit")
-        return Tuple([self.visit(field) for field in tup.fields], tup.span)
+        print("[Tuple]", tup)
+        raise NotImplementedError("Tuple is not supported yet")
 
     def visit_tuple_getitem(self, op):
         """
@@ -132,7 +117,8 @@ class AutoDiff(ExprVisitor):
         arg = op.tuple_value
         addr = hex(arg.handle.value)
         if addr not in self.grads:
-            self.grads[addr] = ({op.index: item_gradients}, "TupleGetItem")
+            #self.grads[addr] = ({op.index: item_gradients}, "TupleGetItem")
+            self.grads[addr] = (item_gradients, "TupleGetItem")
         else:
             self.grads[addr][0][op.index] = item_gradients
         if isinstance(arg, relay.expr.Var):
@@ -145,6 +131,7 @@ class AutoDiff(ExprVisitor):
         return op
 
     def visit_call(self, call: relay.expr.Call):
+        self.call_idx += 1
         if self.debug:
             dprint = real_print
         else:
@@ -163,99 +150,35 @@ class AutoDiff(ExprVisitor):
             [type(_) for _ in call.args],
         )
         if addr not in self.grads:
-            grad_output = relay.ones_like(call)
+            #redefine new vars for the backward graph
+            grad_output = relay.var('grad_output', shape=call.checked_type.shape, dtype=call.checked_type.dtype)
+            self.input_vars += [grad_output]
+
+            self.forward.append(call)
+            self.forward_names.append('fw_out')
         else:
             grad_output, name_hint = self.grads[addr]
-
-        if call_op not in GRAD_OP_MAP:
+        if call_op not in TRAINING_LAYER_MAP:
             raise NotImplementedError(
-                f"[AutoDiff] |{call.op}| not registered in GRAD_OP_MAP"
+                f"[AutoDiff] |{call.op}| not registered in TRAINING_LAYER_MAP"
             )
         else:
             grad_fn = GRAD_OP_MAP[call_op]
             is_sparse = False
-            if call_op != "nn.mcuconv2d":
-                gs = grad_fn(call, grad_output)
-            else:
-                from compilation.utils import convert_ir_var
+            wrapper_grad_fn = TRAINING_LAYER_MAP[call_op]
+            call_name = call_op + '_' + str(self.call_idx)
+            gs_fw, gs, vars_o, vars_o_names = wrapper_grad_fn(call, grad_output, call_op, call_name.replace('.', '_'))
+            self.input_vars += vars_o   # this is additional input vars for the backward graph
 
-                attrs = call.attrs
-                from tvm.topi.utils import get_const_tuple
+            # check if the returned graph is an input variable; if yes add a copy operation
+            for i in range(len(gs_fw)):
+                if isinstance(gs_fw[i], relay.expr.Var):
+                    # add a copy operation
+                    gs_fw[i] = relay.op.copy(gs_fw[i])
 
-                if self.op_idx in self.sparse_op_idx:
-                    from .diff_ops import sparse_mcunetconv2d_grad
-                    from .int8_grad import (
-                        sparse_depth_wise_mcunetconv2d_int8grad,
-                        sparse_in_channel_mcunetconv2d_int8grad,
-                    )
-
-                    ks = call.args[1].checked_type.shape[-1]
-                    data, weight, *_ = call.args
-                    data_shape = get_const_tuple(data.checked_type.shape)
-                    weight_shape = get_const_tuple(weight.checked_type.shape)
-                    if self.int8_grad:
-                        in_chanel_sparse_bp = sparse_in_channel_mcunetconv2d_int8grad
-                        depthwise_sparse_bp = sparse_depth_wise_mcunetconv2d_int8grad
-                    else:
-                        in_chanel_sparse_bp = sparse_in_channel_mcunetconv2d_grad
-                        depthwise_sparse_bp = sparse_depth_wise_mcunetconv2d_grad
-                    if self.sparse_op_idx[self.op_idx] < 1:
-                        if ks == 1:
-                            print(
-                                f"[point-wise][int8: {self.int8_grad}] Special handlding for sparse bp nn.mcuconv2d",
-                                self.op_idx,
-                                call.args[1].checked_type.shape,
-                                self.sparse_op_idx[self.op_idx],
-                            )
-                            gs = in_chanel_sparse_bp(
-                                call, grad_output, topk=self.sparse_op_idx[self.op_idx]
-                            )
-                        elif (
-                            attrs.groups == data_shape[1]
-                            and data_shape[1] == weight_shape[0]
-                        ):
-                            print(
-                                f"[depth-wise][int8: {self.int8_grad}] Special handlding for sparse bp nn.mcuconv2d",
-                                self.op_idx,
-                                call.args[1].checked_type.shape,
-                                self.sparse_op_idx[self.op_idx],
-                            )
-                            gs = depthwise_sparse_bp(
-                                call, grad_output, topk=self.sparse_op_idx[self.op_idx]
-                            )
-                        else:
-                            raise NotImplementedError(
-                                f"ks={ks}, {attrs.groups}, {data_shape[1]}, {weight_shape[0]}"
-                            )
-                    else:
-                        print(
-                            f"[full-update {ks}x{ks}][int8: {self.int8_grad}] Special handlding for sparse bp nn.mcuconv2d",
-                            self.op_idx,
-                            call.args[1].checked_type.shape,
-                            self.sparse_op_idx[self.op_idx],
-                        )
-                        gs = grad_fn(call, grad_output)
-                    self.sparse_update_meta_info.append(
-                        {
-                            "op_idx(revser order)": self.op_idx,
-                            "sparse ratio": self.sparse_op_idx[self.op_idx],
-                            "gradient shape": convert_ir_var(
-                                call.args[1].checked_type.shape
-                            ),
-                        }
-                    )
-                    is_sparse = True
-                    # gs = sparse_mcunetconv2d_grad(call, grad_output, topk=self.sparse_op_idx[self.op_idx])
-                else:
-                    gs = grad_fn(call, grad_output)
-                print(
-                    "OP ",
-                    self.op_idx,
-                    call.args[0].checked_type.shape,
-                    "=>",
-                    call.checked_type.shape,
-                )
-                self.op_idx += 1
+            # store the forward graph 
+            self.forward += gs_fw   # forward graph 
+            self.forward_names += vars_o_names # forward variable names
 
             # assign gradients to each input args
             assert len(call.args) == len(
@@ -313,28 +236,41 @@ def compute_autodiff(
     assert isinstance(mod, tvm.IRModule)
     mod = relay.transform.InferType()(mod)
     pred = mod["main"].body
+    ############################
+    # Audo diff
+    ############################
 
-    ad = AutoDiff(debug=False, sparse_op_idx=sparse_op_idx)
+    ad = AutoDiff(debug=True, sparse_op_idx=sparse_op_idx)
     ad.int8_grad = int8_bp
     ad.compute_grad(mod["main"].body)
 
-    names, gradients = ad.obtain_grads(filter_fn=filter_fn)
-    expr = relay.Function(ad.vars, relay.Tuple(gradients))
+    bw_names, gradients = ad.obtain_grads(filter_fn=filter_fn)
 
-    if keep_prediction:
-        expr = relay.Function(
-            ad.vars,
-            relay.Tuple(
-                [
-                    pred,
-                ]
-                + gradients
-            ),
-        )
-        names = [
-            "fwd@output",
-        ] + names
+    ############################
+    # make forward graph
+    ############################
+    expr = relay.Function(ad.vars, relay.Tuple(ad.forward))
+    fw_mod = tvm.IRModule.from_expr(expr)
 
+    fw_names = ad.forward_names
+
+    # post processing
+    fw_mod = relay.transform.InferType()(fw_mod)
+    fw_mod = tvm.transform.Sequential(
+        [
+            relay.transform.DeadCodeElimination(),
+            relay.transform.ToGraphNormalForm(),
+            relay.transform.FoldConstant(),
+            relay.transform.SimplifyExpr(),
+        ]
+    )(fw_mod)
+    ############################
+    # make backward graph
+    ############################
+    print(ad.input_vars+list(ad.vars))
+
+    tot_input = ad.input_vars + list(ad.vars)
+    expr = relay.Function(tot_input, relay.Tuple(gradients))
     bwd_mod = tvm.IRModule.from_expr(expr)
 
     # post processing
@@ -349,13 +285,7 @@ def compute_autodiff(
         ]
     )(bwd_mod)
 
-    if return_gradient_tensors:
-        return bwd_mod, names, gradients
-
-    if not return_sparse_meta_info:
-        return bwd_mod, names
-    else:
-        return bwd_mod, names, ad.sparse_update_meta_info
+    return bwd_mod, bw_names, fw_mod, fw_names
 
 
 def torchscript_to_ir(scripted_model, shape_list):
