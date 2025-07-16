@@ -359,7 +359,8 @@ def instance_norm_grad(orig, grad, call_op, call_name):
     # compute mean and variance
     mean = _mean(newx_flat, axis=[1], keepdims=True)
     xmu  = subtract(newx_flat, mean)
-    x_squared = power(xmu, relay.const(2.0, "float32"))
+#    x_squared = power(xmu, relay.const(2.0, "float32"))
+    x_squared = xmu * xmu
     var = _mean(x_squared, axis=[1], keepdims=True)
     xmu_flat = xmu
     
@@ -383,7 +384,8 @@ def instance_norm_grad(orig, grad, call_op, call_name):
     divar = _sum(mult, axis=1, keepdims=True)
 
     # dvar = -0.5 * divar * std_inv^3
-    std_inv_cubed = power(std_inv_expanded, relay.const(3.0, "float32"))
+    #std_inv_cubed = power(std_inv_expanded, relay.const(3.0, "float32"))
+    std_inv_cubed = std_inv_expanded * std_inv_expanded * std_inv_expanded
     neg_half = relay.const(-0.5, "float32")
     dvar = multiply(multiply(neg_half, divar), std_inv_cubed)
 
