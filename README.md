@@ -1,86 +1,164 @@
-# On-Device Training Under 256KB Memory 
+# Tiny Training Compiler for PULP On-Device Learning
 
-### [[TinyML Project Website]](https://hanlab.mit.edu/projects/tinyml) | [[Paper]](https://arxiv.org/abs/2206.15472) | [[Website]](https://hanlab.mit.edu/projects/mcunetv3) | [[YouTube]](https://www.youtube.com/watch?v=0pUFZYdoMY8) | [[BiliBili]](https://www.bilibili.com/video/BV1qv4y1d7MV)
+This repository is a modified version of the original
+[`mit-han-lab/tiny-training`](https://github.com/mit-han-lab/tiny-training)
+repository, the codebase accompanying the paper
+*[On-Device Training Under 256KB Memory](https://arxiv.org/abs/2206.15472)*
+(Lin et al., NeurIPS 2022).
+
+We build on the original Tiny Training Engine (TTE) framework to generate
+forward and backward Relay graphs for PULP on-device learning deployment. The
+main additions and modifications in this version are:
+
+- PyTorch-to-ONNX export and conversion to forward/backward Relay graphs
+  through `generate_training_graph.py` and
+  `compilation/convert_onnx_relay_train.py`;
+- memory-efficient backward operators in the Relay graphs (including the
+  modified instance-normalization gradient);
+- preparation of forward/backward Relay graphs for PULP on-device learning
+  deployment.
 
 
-![demo_v3](figures/mcunetV3_demo_2images_openmv.gif)
 
-# News
-If you are interested in getting updates, please sign up [here](https://forms.gle/UW1uUmnfk1k6UJPPA) to get notified.
+## Getting started
 
-* [03/06/2024] We release a [new demo video](https://www.youtube.com/watch?v=0pUFZYdoMY8) of [On-Device Training Under 256KB Memory](https://arxiv.org/abs/2206.15472).
-* [10/13/2023] [Tiny Machine Learning: Progress and Futures \[Feature\]](https://hanlab.mit.edu/projects/tinyml-magazine) appears at IEEE CAS Magazine.
-* [11/28/2022] Our poster session is on Wed Nov 30 11:00 am-1:00 pm (New Orleans time)@ Hall J #702. Stop by if you are interested!
-* [10/04/2022] Our paper on tiny on-device training is highlighted on the [MIT homepage](http://web.mit.edu/spotlight/learning-edge/)!
-* [09/16/2022] Our paper is accepted to NeurIPS 2022!
-* [06/30/2022] Our [paper](https://arxiv.org/abs/2206.15472) is released on arXiv.
+### 1. Clone the repository and its submodules
 
-# Overview
-
-In the past, DNNs training happens on the cloud. Can we learn on the edge? The large memory usage is the challenge. The tight memory budget (50,000x smaller than GPUs) makes deep learning deployment difficult even for inference, let alone training.
-
-![teaser](https://github.com/mit-han-lab/mcunet/blob/master/assets/figures/memory_size.png?raw=true)
-
-In this work, we enable on-device training under 256KB memory, using less than 1/1000 memory of PyTorch while matching the accuracy on the visual wake words application using **system-algorithm co-design**. 
-
-![](figures/mem_comparison.png)
-
-Our work contains three parts to achieve efficient on-device training: 
-1. Quantization-aware scaling and sparse update (algorithm)
-2. Compile-time autodiff and system support for sparse update (system)
-3. Codegen with TinyEngine backend (system)
-
-If you are interested in the full-stack optimization of the system, you can go over each step one by one. If you are only interested in building a tiny training demo, you may directly refer to [Tiny Training Engine](https://github.com/mit-han-lab/tinyengine/tree/master/tutorial/training) for the demo setup.
-
-## 1. Quantization-aware Scaling (QAS) and Sparse Update
-
-In order to optimize a real quantized graph (see difference below),  we propose Quantization-aware Scaling (QAS) to automatically scale the gradient, which effectively stabilizes the training and matches the FP32 accuracy 
-
-<p align="center">
-    <img src="figures/real_vs_fake_quantization.png" width="80%">
-</p>
-
-![](figures/qas_accuracy.png)
-
-We further design sparse layer and sparse tensor update to skip the gradient computation of less important layers and sub-tensors, where the best sparsity under varying memory budgets  is find an automated method based on the contribution analysis.
-
-![](figures/sparse_update.png)
-
-We provides scripts to evaluate the accuracy of QAS and Sparse Update in the [algorithm](algorithm/) folder, and we will use the pretrained models and sparse update scheme for our next step compilation.
-
-## 2. Compile-time Autodiff and System Support for Sparse Update
-
-Another highlight of our work is Tiny Training Engine (TTE), which offloads auto-diff from run-time to compile-time and uses codegen to minimize run-time overhead. It also supports graph pruning and reordering to support sparse updates, translating the theoretical numbers into measured memory saving and speedup.
-
-![](figures/compiler_stack.png)
-
-The code related to compilation, autodiff, and system support for sparse update are provided in the [compilation](compilation/) folder. It will translate the pytorch models into an intermediate representation (IR), perform the autodiff at compile-time, and the apply the sparse update rules to reduce memory usage. Finally, the pruned training graph will be translated into a JSON file to ease MCU deployment.
-
-## 3. Codegen with TinyEngine Backend
-
-After obtaining the JSON representation of training graphs, the next step is to follow the [tutorial in Tiny Training Engine](https://github.com/mit-han-lab/tinyengine/tree/master/tutorial/training) to deploy the model to the MCU to compile the demo shown at the beginning. Our optimized kernels and co-designs not only enable training under 256KB but also achieve faster speed than conventional implementations such as TF-Lite.
-
-![](figures/latency_peakmem_comparison.png)
-
-## Citation
-
-```
- @inproceedings{lin2022ondevice,
-    title     = {On-Device Training Under 256KB Memory},
-    author    = {Lin, Ji and Zhu, Ligeng and Chen, Wei-Ming and Wang, Wei-Chen and Gan, Chuang and Han, Song},
-    booktitle = {Annual Conference on Neural Information Processing Systems (NeurIPS)},
-    year      = {2022}
-} 
+```bash
+git clone --recursive https://github.com/mrusci/tiny-training-compiler.git
+cd tiny-training-compiler
 ```
 
-## Related Work
+If the repository was cloned without submodules, fetch them with:
 
-* [MCUNet: Tiny Deep Learning on IoT Devices](https://hanlab.mit.edu/projects/mcunet) (NeurIPS'20)
-* [MCUNetV2: Memory-Efficient Patch-based Inference for Tiny Deep Learning](https://hanlab.mit.edu/projects/mcunetv2) (NeurIPS'21)
-* [TinyTL: Reduce Activations, Not Trainable Parameters for Efficient On-Device Learning](https://tinytl.mit.edu/) (NeurIPS'20)
-* [Network Augmentation for Tiny Deep Learning](https://github.com/mit-han-lab/tinyml/raw/master/netaug/figures/fig3.png) (ICLR'22)
+```bash
+git submodule update --init --recursive
+```
+
+### 2. Install TVM (required)
+
+TVM is required by the compilation/autodiff flow. A TVM fork is included as the
+Git submodule `third_party/tvm-hack` (URL:
+`https://github.com/Lyken17/tvm-hack`). After initializing submodules, build
+it following the TVM from-source instructions with LLVM enabled. The original
+setup prerequisites are GCC/Clang, LLVM (< 14.0), and a Python version
+compatible with that TVM build (see `compilation/README.md` and the
+[TVM build documentation](https://tvm.apache.org/docs/install/from_source.html)
+for details):
+
+```bash
+cd third_party/tvm-hack
+mkdir -p build
+cd build
+cmake -DUSE_LLVM=ON ..
+make -j"$(nproc)"
+cd ../..
+```
+
+Then expose the TVM Python package to the build/export scripts:
+
+```bash
+export TVM_HOME="$PWD/third_party/tvm-hack"
+export PYTHONPATH="$TVM_HOME/python:$PYTHONPATH"
+```
+
+If you use an existing TVM checkout instead, point `TVM_HOME` to it (or pass
+`--tvm-home` to the generation script).
+
+### 3. Install the Python requirements
+
+Create/activate a Python environment and install PyTorch (required to load
+checkpoints and export ONNX) together with ONNX and the TVM Python bindings:
 
 
-## License
+### 4. Provide an input checkpoint
 
-This repository is released under the MIT license. See [LICENSE](LICENSE) for additional details.
+`generate_training_graph.py` expects a **PyTorch model checkpoint** saved with
+`torch.save` and readable with `torch.load` (`.pth` file). PyTorch is therefore
+required to read the input and perform the ONNX export. The `--model` option
+selects the dummy input shape used for ONNX export:
+
+```text
+kws -> (1, 1, 49, 10)
+vww -> (1, 3, 96, 96)
+icl -> (1, 3, 32, 32)
+```
+
+You can pass any compatible checkpoint with `--checkpoint /path/to/model.pth`.
+
+### 5. Example: KWS checkpoint from pytorch-benchmarks
+
+For a concrete example, train or use the keyword-spotting model from
+[`https://github.com/mrusci/pytorch-benchmarks.git`](https://github.com/mrusci/pytorch-benchmarks.git):
+
+```bash
+git clone https://github.com/mrusci/pytorch-benchmarks.git
+
+cd pytorch-benchmarks/examples
+python keyword_spotting_example.py \
+  --log --log_dir kws_gn8_b100 --model_name ds_cnn_groupnorm
+cd ../..
+```
+
+This produces the checkpoint
+`pytorch-benchmarks/examples/builds/kws_gn8_b100/model_0.pth`. Generate its
+forward/backward Relay graphs from the `tiny-training-compiler` directory:
+
+```bash
+python3 generate_training_graph.py \
+  --model kws \
+  --pytorch-benchmarks ../pytorch-benchmarks
+```
+
+Alternatively, specify the checkpoint explicitly:
+
+```bash
+python3 generate_training_graph.py \
+  --model vww \
+  --checkpoint /path/to/model.pth
+```
+
+Available options:
+
+- `--model {kws,vww,icl}` — input-shape configuration to use (default: `icl`);
+- `--checkpoint PATH` — path to the PyTorch `.pth` checkpoint;
+- `--pytorch-benchmarks DIR` — optional directory used to locate the default
+  checkpoint layout (`examples/builds/<model_dir>/model_0.pth`);
+- `--tvm-home DIR` — path to the TVM checkout (default: `third_party/tvm-hack`
+  or `TVM_HOME`);
+- `--onnx-path PATH` — temporary ONNX file path;
+- `--output-dir DIR` — directory where the Relay and parameter files are
+  written (default: `test_backpro/`).
+
+### 6. Generated files
+
+The script writes the following files to `--output-dir` (default
+`test_backpro/`):
+
+```text
+model_graph_fw.relay
+model_graph_bw.relay
+model_params_fw.txt
+model_params_bw.txt
+```
+
+`model_params_fw.txt` and `model_params_bw.txt` contain the same parameters and
+are identical; only one of them needs to be used.
+
+## Original work and citation
+
+The original Tiny Training Engine and QAS/sparse-update code were released by
+MIT HAN Lab under the MIT license. If you use this code, please also cite the
+original paper:
+
+```bibtex
+@inproceedings{lin2022ondevice,
+  title     = {On-Device Training Under 256KB Memory},
+  author    = {Lin, Ji and Zhu, Ligeng and Chen, Wei-Ming and Wang, Wei-Chen and Gan, Chuang and Han, Song},
+  booktitle = {Annual Conference on Neural Information Processing Systems (NeurIPS)},
+  year      = {2022}
+}
+```
+
+See [LICENSE](LICENSE) for the license terms.
+
